@@ -19,14 +19,20 @@ struct FormattedBuildInfo {
     build_url: Option<String>,
 }
 
-fn formatted_build_info_from_params(build_metadata: &BuildMetadata) -> FormattedBuildInfo {
+fn formatted_build_info_from_params(
+    build_metadata: &BuildMetadata,
+    title_vars: Option<&[String]>,
+) -> FormattedBuildInfo {
     if let (Some(pipeline_name), Some(job_name), Some(name)) = (
         build_metadata.pipeline_name.as_ref(),
         build_metadata.job_name.as_ref(),
         build_metadata.name.as_ref(),
     ) {
         let pipeline_ref = if let Some(instance_vars) = &build_metadata.pipeline_instance_vars {
-            format!("{}/{}", pipeline_name, format_instance_vars(instance_vars))
+            match title_vars {
+                Some(names) => format_selected_vars(pipeline_name, instance_vars, names),
+                None => format!("{}/{}", pipeline_name, format_instance_vars(instance_vars)),
+            }
         } else {
             pipeline_name.to_string()
         };
@@ -70,6 +76,22 @@ fn format_instance_vars(instance_vars: &Map<String, Value>) -> String {
     }
     parts.sort();
     parts.join(",")
+}
+
+fn format_selected_vars(
+    pipeline_name: &str,
+    instance_vars: &Map<String, Value>,
+    names: &[String],
+) -> String {
+    let mut parts = vec![pipeline_name.to_owned()];
+    for name in names {
+        match instance_vars.get(name) {
+            Some(Value::String(value)) => parts.push(value.clone()),
+            Some(value) => parts.push(value.to_string()),
+            None => {}
+        }
+    }
+    parts.join(" · ")
 }
 
 impl Message {
@@ -162,8 +184,19 @@ impl Message {
         self,
         build_metadata: BuildMetadata,
         params: &OutParams,
+        title_vars: Option<&[String]>,
     ) -> slack_push::Message {
-        let formatted_build_info = formatted_build_info_from_params(&build_metadata);
+        let formatted_build_info = formatted_build_info_from_params(&build_metadata, title_vars);
+        let compact = title_vars.is_some();
+        let build_number = match (&formatted_build_info.build_url, compact) {
+            (Some(url), true) => format!("<{}|{}>", url, formatted_build_info.build_number),
+            _ => formatted_build_info.build_number.clone(),
+        };
+        let footer = if compact {
+            Some(String::from("Concourse"))
+        } else {
+            formatted_build_info.build_url.clone()
+        };
         slack_push::Message {
             attachments: Some(vec![slack_push::message::Attachment {
                 author_name: match params.mode {
@@ -180,24 +213,29 @@ impl Message {
                     crate::Mode::Concise => None,
                     crate::Mode::Normal | crate::Mode::NormalWithInfo => self.text,
                 },
-                mrkdwn_in: Some(vec![String::from("text")]),
+                author_link: formatted_build_info.build_url.clone(),
+                mrkdwn_in: Some(vec![String::from("text"), String::from("fields")]),
                 color: Some(self.color),
-                footer: formatted_build_info.build_url,
+                footer,
                 footer_icon: Some(self.icon_url),
                 fields: match params.mode {
                     crate::Mode::Concise | crate::Mode::Normal => None,
-                    crate::Mode::NormalWithInfo => Some(vec![
-                        slack_push::message::AttachmentField {
-                            title: Some(String::from("Job")),
-                            value: Some(formatted_build_info.job_name),
-                            short: Some(true),
-                        },
-                        slack_push::message::AttachmentField {
+                    crate::Mode::NormalWithInfo => {
+                        let mut fields = Vec::new();
+                        if !compact {
+                            fields.push(slack_push::message::AttachmentField {
+                                title: Some(String::from("Job")),
+                                value: Some(formatted_build_info.job_name),
+                                short: Some(true),
+                            });
+                        }
+                        fields.push(slack_push::message::AttachmentField {
                             title: Some(String::from("Build")),
-                            value: Some(formatted_build_info.build_number),
+                            value: Some(build_number),
                             short: Some(true),
-                        },
-                    ]),
+                        });
+                        Some(fields)
+                    }
                 },
                 ..Default::default()
             }]),
@@ -215,15 +253,18 @@ mod tests {
     #[test]
     fn format_build_info() {
         assert_eq!(
-            formatted_build_info_from_params(&BuildMetadata {
-                id: "123".to_owned(),
-                name: Some("1".to_owned()),
-                job_name: Some("job".to_owned()),
-                pipeline_name: Some("pipeline".to_owned()),
-                pipeline_instance_vars: None,
-                team_name: "team".to_owned(),
-                atc_external_url: "http://example.com".to_owned(),
-            }),
+            formatted_build_info_from_params(
+                &BuildMetadata {
+                    id: "123".to_owned(),
+                    name: Some("1".to_owned()),
+                    job_name: Some("job".to_owned()),
+                    pipeline_name: Some("pipeline".to_owned()),
+                    pipeline_instance_vars: None,
+                    team_name: "team".to_owned(),
+                    atc_external_url: "http://example.com".to_owned(),
+                },
+                None
+            ),
             FormattedBuildInfo {
                 job_name: "pipeline/job".to_owned(),
                 build_name: "pipeline/job #1".to_owned(),
@@ -248,15 +289,18 @@ mod tests {
         let expected_pipeline_ref = r#"pipeline/foo:"bar",num:1,some_nested:{"json":"here"}"#;
         let expected_query_string = "vars=%7B%22foo%22%3A%22bar%22%2C%22num%22%3A1%2C%22some_nested%22%3A%7B%22json%22%3A%22here%22%7D%7D";
         assert_eq!(
-            formatted_build_info_from_params(&BuildMetadata {
-                id: "123".to_owned(),
-                name: Some("1".to_owned()),
-                job_name: Some("job".to_owned()),
-                pipeline_name: Some("pipeline".to_owned()),
-                pipeline_instance_vars: Some(instance_vars),
-                team_name: "team".to_owned(),
-                atc_external_url: "http://example.com".to_owned(),
-            }),
+            formatted_build_info_from_params(
+                &BuildMetadata {
+                    id: "123".to_owned(),
+                    name: Some("1".to_owned()),
+                    job_name: Some("job".to_owned()),
+                    pipeline_name: Some("pipeline".to_owned()),
+                    pipeline_instance_vars: Some(instance_vars),
+                    team_name: "team".to_owned(),
+                    atc_external_url: "http://example.com".to_owned(),
+                },
+                None
+            ),
             FormattedBuildInfo {
                 job_name: format!("{}/job", expected_pipeline_ref),
                 build_name: format!("{}/job #1", expected_pipeline_ref),
@@ -267,5 +311,35 @@ mod tests {
                 )),
             }
         );
+    }
+
+    #[test]
+    fn format_build_info_selected_vars() {
+        let instance_vars: Map<String, Value> = serde_json::from_str(
+            r#"{"branch": "ti-android-17", "days": ["Monday"], "kernel": "6.18", "machine": "am67a-cp2a-user"}"#,
+        )
+        .unwrap();
+        let names = vec![
+            "machine".to_owned(),
+            "branch".to_owned(),
+            "missing".to_owned(),
+        ];
+        let info = formatted_build_info_from_params(
+            &BuildMetadata {
+                id: "123".to_owned(),
+                name: Some("10.2".to_owned()),
+                job_name: Some("cts-test".to_owned()),
+                pipeline_name: Some("android-17".to_owned()),
+                pipeline_instance_vars: Some(instance_vars),
+                team_name: "team".to_owned(),
+                atc_external_url: "http://example.com".to_owned(),
+            },
+            Some(&names),
+        );
+        assert_eq!(
+            info.build_name,
+            "android-17 · am67a-cp2a-user · ti-android-17/cts-test #10.2"
+        );
+        assert!(info.build_url.unwrap().contains("%22days%22"));
     }
 }
