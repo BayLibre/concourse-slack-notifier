@@ -35,6 +35,7 @@ See the [Concourse docs](https://concourse-ci.org/resource-types.html) for more 
 * `ca_cert`: *Optional.* A CA certificate for the Concourse instance. This is used to validate the certificate of Concourse when the instance's certificate is signed by a custom authority (or itself).
 * `ignore_ssl`: *Optional.* This option allows unsecure access to Concourse (not verifying certificates).
 * `disabled`: *Optional.* This option will disable all notifications from this resource.
+* `title_vars`: *Optional.* Instance variables shown in the title, in this order, as `pipeline · value · value`. When set, the title and the build number link to the build and the footer no longer shows the URL. Defaults to all instance variables.
 
 ```yaml
 resources:

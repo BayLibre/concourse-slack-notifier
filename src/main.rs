@@ -24,6 +24,7 @@ struct Source {
     ssl_configuration: Option<SslConfiguration>,
     disabled: Option<bool>,
     debug: Option<bool>,
+    title_vars: Option<Vec<String>>,
 }
 
 #[derive(Deserialize, Debug, Clone)]
@@ -219,8 +220,11 @@ impl Resource for SlackNotifier {
                     error: None,
                 }
             } else {
-                let message = Message::new(&params, input_path)
-                    .into_slack_message(Self::build_metadata(), &params);
+                let message = Message::new(&params, input_path).into_slack_message(
+                    Self::build_metadata(),
+                    &params,
+                    source.title_vars.as_deref(),
+                );
 
                 if source.debug.unwrap_or(false) {
                     eprintln!("trying to send message {:?}", message);
